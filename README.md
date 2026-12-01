@@ -46,27 +46,6 @@ generation. Use [test_transformer.py](Code/test_transformer.py) to verify change
 and [reproducibility_metrics.csv](Code/reproducibility_metrics.csv) to compare
 the recorded runs.
 
-## Build the paper
-
-With a TeX Live installation that includes the LaTeX packages used by the
-manuscript, run the following from the project root.
-
-```bash
-make -C Manuscript
-```
-
-The build uses pdfLaTeX and BibTeX. The included figure PDFs are sufficient for
-building the paper. To regenerate a figure, run its matching Python script,
-for example `.venv/bin/python Figures/figure_parallel_heads.py`.
-
-To build the self-contained source archive, run:
-
-```bash
-.venv/bin/python Code/package_arxiv.py
-```
-
-The archive is written to `Manuscript/arxiv_source.tar.gz`.
-
 ## Citation
 
 Cite Yang He, *A Hands-On Introduction to Modern Decoder-Only Transformers*
