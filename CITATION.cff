@@ -6,7 +6,7 @@ repository-code: "https://github.com/ometry/modern-decoder-only-transformers"
 authors:
   - family-names: He
     given-names: Yang
-    affiliation: aiMorphe Labs
+    affiliation: iMorphe Labs
 keywords:
   - decoder-only Transformer
   - causal self-attention
@@ -19,5 +19,5 @@ preferred-citation:
   authors:
     - family-names: He
       given-names: Yang
-      affiliation: aiMorphe Labs
+      affiliation: iMorphe Labs
   year: 2026
