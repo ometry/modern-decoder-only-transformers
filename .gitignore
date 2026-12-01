@@ -1,0 +1,32 @@
+.DS_Store
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+/reproduced_metrics.csv
+
+/.gitignore.local
+
+# LaTeX build intermediates; keep Manuscript/main.pdf.
+Manuscript/*.aux
+Manuscript/*.bbl
+Manuscript/*.blg
+Manuscript/*.log
+Manuscript/*.out
+Manuscript/*.toc
+Manuscript/*.synctex.gz
+Manuscript/arxiv_source.tar.gz
+
+# The bibliography is distributed. Source snapshots and research notes are local.
+/References/*
+!/References/references.bib
+
+# Keep the paper's vector assets and their generators in the distribution.
+/Figures/*.png
+/Figures/figure_attention_flow.*
+/Figures/figure_attention_scaling.*
+/Figures/figure_complexity.*
+/Figures/figure_multihead.*
+/Figures/figure_rope_angles_3d.*
+/Figures/figure_rope_angles_by_pair.*
+/Figures/figure_training_loss.*

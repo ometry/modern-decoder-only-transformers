@@ -1,0 +1,1910 @@
+\documentclass[]{interact}
+
+% Times-compatible text and mathematics for the manuscript; generated figures
+% retain their sans-serif typography.
+\usepackage{newtxtext,newtxmath}
+\usepackage{microtype,float,tabularx}
+\usepackage{pdflscape,eso-pic}
+\usepackage{listings}
+\usepackage[section]{placeins}
+\usepackage{xurl}
+\usepackage[numbers,sort&compress]{natbib}
+\bibpunct[, ]{[}{]}{,}{n}{,}{,}
+\usepackage{hyperref}
+\usepackage[nameinlink,noabbrev]{cleveref}
+
+\hypersetup{
+  pdftitle={A Hands-On Introduction to Modern Decoder-Only Transformers},
+  pdfauthor={Yang He},
+  pdfsubject={An implementation-grounded introduction to decoder-only Transformer fundamentals},
+  pdfkeywords={decoder-only Transformer, language modeling, causal self-attention, RoPE, RMSNorm, SwiGLU, reproducibility, PyTorch},
+  hidelinks
+}
+\graphicspath{{../Figures/}}
+\input{macros}
+
+% A full-line frame separates explanatory diagrams from the surrounding prose.
+% Figures use native PDF-point geometry with 8.5 bp sans-serif text. A shared
+% scale matches its apparent lowercase height to the 10 pt Times captions.
+% Uniform scaling preserves common component and connector proportions.
+\newcommand{\manuscriptfigurescale}{0.96}
+\newenvironment{diagramframe}{%
+  \setlength{\fboxsep}{5pt}\setlength{\fboxrule}{0.55pt}%
+  \begin{lrbox}{\diagramcontents}%
+  \begin{minipage}{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}\centering
+}{%
+  \end{minipage}\end{lrbox}\fbox{\usebox{\diagramcontents}}%
+}
+\newsavebox{\diagramcontents}
+% Simple flowcharts use a content-sized frame rather than spare full-line space.
+\newenvironment{compactdiagramframe}{%
+  \setlength{\fboxsep}{5pt}\setlength{\fboxrule}{0.55pt}%
+  \begin{lrbox}{\diagramcontents}\ignorespaces
+}{%
+  \unskip\end{lrbox}\fbox{\usebox{\diagramcontents}}%
+}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\abbreviationnote}[3]{%
+  \par\noindent\hangindent=0.8em\hangafter=1%
+  \textsuperscript{#1}#2: #3.\par\vspace{1.5pt}%
+}
+
+\lstset{
+  language=Python,
+  basicstyle=\ttfamily\fontsize{9}{11}\selectfont,
+  keywordstyle=\bfseries,
+  commentstyle=\itshape,
+  stringstyle=,
+  showstringspaces=false,
+  breaklines=true,
+  frame=single,
+  framerule=0.55pt,
+  framesep=5pt,
+  columns=fullflexible,
+  keepspaces=true,
+  aboveskip=0.75em,
+  belowskip=0.75em
+}
+\setlength{\emergencystretch}{2em}
+\widowpenalty=10000
+\displaywidowpenalty=10000
+\clubpenalty=10000
+\raggedbottom
+\setcounter{topnumber}{3}
+\setcounter{bottomnumber}{2}
+\setcounter{totalnumber}{4}
+\renewcommand{\topfraction}{0.90}
+\renewcommand{\bottomfraction}{0.80}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.75}
+% Keep a reference entry together rather than carrying a URL fragment forward.
+\renewcommand\bibfont{\fontsize{10}{12}\selectfont\interlinepenalty=10000\relax}
+
+% The publisher template prints "Compiled <date>" by default. Retain its
+% typography but omit publisher-workflow metadata from the arXiv preprint.
+\makeatletter
+\def\@maketitle{\thispagestyle{plain}
+  \clearpage\null\bgroup
+    \parindent0pt\vspace*{20pt}
+    {\titlefont{\@title}\par}\vskip13pt
+    {\authorfont\@author\par}\vskip13pt
+  \egroup}
+\def\ps@title{%
+  \def\@oddhead{}\def\@evenhead{}%
+  \def\@oddfoot{\hfil\thepage\hfil}%
+  \let\@evenfoot\@oddfoot
+  \let\@mkboth\@gobbletwo
+  \let\sectionmark\@gobble
+  \let\subsectionmark\@gobble}
+\makeatother
+
+\title{A Hands-On Introduction to Modern Decoder-Only Transformers\\[3pt]}
+\author{
+	\name{Yang He\textsuperscript{a}\thanks{CONTACT Yang He. Email: heyangho@gmail.com}}
+	\affil{\textsuperscript{a}aiMorphe Labs, Austin, TX, U.S.A.}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We follow one message through a modern decoder-only Transformer, from
+byte-level subword tokenization to autoregressive generation and next-token
+training. Equations and tensor shapes connect learned embeddings, causal
+self-attention with pre-normalization and rotary position embeddings (RoPE),
+SwiGLU feed-forward networks, and a tied vocabulary head to a single-file
+PyTorch implementation. The 370,848-parameter model can be trained on a CPU.
+Tests check individual operations, and a small synthetic corpus exercises the
+full training-to-generation path. We compare the miniature model with
+documented architectures and explain how caching, batching, and attention
+kernels affect computation and memory.
+\end{abstract}
+
+\begin{keywords}
+decoder-only Transformer; language modeling; causal self-attention; RoPE;
+RMSNorm; SwiGLU; reproducibility; PyTorch
+\end{keywords}
+
+\section{Introduction: from a message to a language model}
+\label{sec:reply}
+
+We type \texttt{User: Hello, how are you?} and soon see
+\texttt{Assistant: I am doing well, thank you.} At first, the machine can remain
+a black box, as in \cref{fig:interface}. Inside it, however, the reply is not
+written in one step. A \emph{language model} assigns probabilities to possible
+continuations of a token sequence. It chooses one token, appends it, and
+predicts again. A large language model, or LLM, uses this idea with vastly more
+parameters, data, and computation. Our model is a miniature language model:
+large enough to reveal the mechanism, small enough to inspect and train on a
+laptop.
+
+\begin{figure}[t]
+  \centering
+  \begin{compactdiagramframe}
+  \includegraphics[scale=\manuscriptfigurescale]{figure_interface.pdf}
+  \end{compactdiagramframe}
+  \caption{The message-to-reply task: a language model receives an input
+  string and produces a reply.}
+  \label{fig:interface}
+\end{figure}
+
+\subsection{Historical and architectural context}
+
+Neural language models learn conditional distributions over token sequences
+\citep{bengio2003neural}. Modern Transformers grew from several earlier ideas. Recurrent
+sequence-to-sequence models processed tokens in order while carrying a changing
+hidden state \citep{sutskever2014sequence}. Attention allowed a decoder to
+retrieve from all encoder states instead of relying on one fixed-size summary
+\citep{bahdanau2015neural}. The original Transformer made attention the main
+communication mechanism and removed recurrence and convolution from its
+encoder--decoder architecture \citep{vaswani2017attention}. Decoder-only
+generative pre-training then showed how a single causally masked stream could
+learn left-to-right continuation \citep{radford2018improving}.
+
+Subsequent decoder families have combined this topology with such choices as
+pre-RMSNorm, rotary position representations, gated feed-forward networks, and
+shared or grouped key/value heads
+\citep{touvron2023llama,jiang2023mistral,grattafiori2024llama3}. Their precise
+designs differ; ``modern'' in this paper names a representative, documented
+baseline rather than a universal specification.
+
+We choose that decoder-only form because a reply can be written as the
+continuation of a formatted conversation. It also exposes the core shared with
+other Transformer families: embeddings, attention, feed-forward networks,
+residual paths, and normalization. In the original Transformer, encoder
+self-attention can use the whole input sequence; the decoder additionally
+uses cross-attention to retrieve encoder representations
+\citep{vaswani2017attention}. Our compact baseline combines pre-normalization, RMSNorm,
+RoPE, bias-free learned projections, and a gated feed-forward network.
+
+The message-to-reply example is therefore broad enough to expose the decoder
+core, but narrow enough that every learned matrix and tensor shape can be
+inspected.
+
+\subsection{Scope and approach}
+
+The practical problem addressed here is reconstructing a modern decoder
+without losing the connection between its mathematical definition and the
+program that executes it. The paper assumes elementary vectors, matrix
+multiplication, derivatives, and basic Python; previous study of Transformers
+is unnecessary.
+
+Following one message, we explain the decoder's mechanisms through equations,
+tensor shapes, and a compact PyTorch implementation. Equation-linked tests
+and documented experimental conditions support reproduction
+\citep{pineau2021improving}. We also relate the miniature decoder to the
+original Transformer and larger language-model systems, distinguishing
+architectural choices from execution optimizations
+\citep{vaswani2017attention,groeneveld2024olmo}.
+
+\subsection{Paper organization}
+
+\Cref{sec:tokens} converts the message into subword IDs and embedding vectors.
+\Cref{sec:attention} derives position-aware causal self-attention, and
+\cref{sec:block} assembles the decoder and explains generation.
+\Cref{sec:training,sec:implementation} cover training, verification, and
+efficient execution. \Cref{sec:modern} compares the miniature decoder with
+representative architectures and states its limitations.
+\Cref{sec:reproducibility} gives environment setup and code excerpts in the
+same order as the main text.
+
+\section{From text to vectors: tokenize and embed the message}
+\label{sec:tokens}
+
+A decoder never receives a string directly. The application first
+formats the conversation as one sequence:
+\begin{quote}\small\ttfamily
+User: Hello, how are you?\newline
+Assistant:
+\end{quote}
+Real chat systems usually use special control tokens for roles and boundaries.
+Readable labels keep that idea visible here. The architecture does not
+inherently know what \texttt{User:} or \texttt{Assistant:} means; training
+examples teach the association.
+
+\Cref{fig:text-path} summarizes the message-to-reply loop. A tokenizer
+converts the formatted text into integer IDs, and the decoder scores possible
+next IDs. Selecting and appending one ID extends the input for the next step;
+detokenization turns the growing sequence back into readable text.
+
+\begin{figure}[t]
+  \centering
+  \begin{compactdiagramframe}
+  \includegraphics[scale=\manuscriptfigurescale]{figure_text_path.pdf}
+  \end{compactdiagramframe}
+  \caption{Inside the language-model application.
+  Tokenization converts the formatted message to IDs. The decoder scores
+  possible continuations, one ID is appended, and generation repeats with
+  the longer sequence.}
+  \label{fig:text-path}
+\end{figure}
+
+\subsection{Map the formatted message to token IDs}
+
+The decoder's tensor operations cannot act directly on a character string.
+Tokenization gives the message a consistent numerical representation and
+defines the units for next-token prediction.
+
+A tokenizer first splits text into units called \emph{tokens}, then maps those
+units to integer IDs in a finite vocabulary. Decoding the IDs reconstructs
+displayable text. Before choosing an algorithm, we must therefore choose what
+kind of unit an ID should represent. A fixed whole-word vocabulary is readable
+but needs a fallback for unseen words; character or byte units cover more
+inputs but create longer sequences. Subwords occupy a useful middle:
+common fragments receive one ID, while rare
+words split into reusable pieces \citep{sennrich2016neural,kudo2018sentencepiece}.
+
+We configure Hugging Face Tokenizers, a widely used
+Rust-backed library, for byte-level byte-pair encoding (BPE)
+\citep{huggingface2026tokenizers}. The byte alphabet guarantees coverage, and
+training merges frequent adjacent units into longer pieces. We fit a local
+400-entry vocabulary rather than load a pretrained tokenizer with tens of
+thousands of entries: in this miniature model, such a large vocabulary would
+make the tied embedding/output table dominate the parameter count.
+We fit this tokenizer on the small dialogue corpus used in our example.
+Once fitted, it returns both readable pieces and their integer IDs.
+\Cref{fig:token-windows} shows this correspondence for the formatted message.
+Decoding the IDs recovers the message.
+\Cref{app:tokens} provides the complete
+configuration and a short encode--decode check.
+
+If the vocabulary contains $\Nv$ entries and this prompt produces $T$ pieces,
+the tokenizer defines the discrete mapping
+\begin{equation}
+  \text{text}\ \mapsto\ x=(x_1,\ldots,x_t,\ldots,x_T),
+  \qquad x_t\in\{0,\ldots,\Nv-1\}.
+  \label{eq:token-ids}
+\end{equation}
+The sequence $x$ preserves token order. The decoder's next task is to turn
+these discrete labels into vectors on which its learned transformations can act.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{diagramframe}
+  \includegraphics[scale=\manuscriptfigurescale]{figure_token_windows.pdf}
+  \end{diagramframe}
+  \caption{The actual prompt becomes reversible subword IDs.}
+  \label{fig:token-windows}
+\end{figure}
+
+\FloatBarrier
+\subsection{Give each token a learned vector representation}
+\label{sec:embeddings}
+
+The sequence $x$ in \cref{eq:token-ids} identifies the message's tokens, but
+its integers are labels, not feature vectors: ID 20 is not intrinsically
+twice as meaningful as ID 10. We therefore use each ID as an address into a
+learned embedding table.
+The embedding matrix $E\in\R^{\Nv\times D}$ assigns one
+$D$-dimensional real-valued row to each vocabulary item. Here $D$ is the number
+of learned feature coordinates per token, also called the model width; our
+example uses $D=96$. It is not the vocabulary size or a count of human-defined
+attributes. A larger $D$ provides more coordinates for representations but
+also increases parameters and computation: the embedding table has $\Nv D$
+entries and each $D$-by-$D$ projection has $D^2$. Width is therefore a
+capacity--cost choice, not an automatic guarantee of better predictions.
+Training adjusts each row of $E$ so that its coordinates jointly encode regularities
+useful for predicting tokens; individual coordinates usually have no simple
+standalone interpretation. The same ID initially
+receives the same vector in every sentence. Attention will later make its
+representation depend on the surrounding text.
+
+Looking up one row per input ID gives the initial token representation
+$X^{(0)}$, with one row per position and $D$ feature columns. The superscript
+is a depth index: zero means that no decoder block has yet
+transformed the embeddings.
+\begin{equation}
+  X^{(0)}_{t,:}=E_{x_t,:}\in\R^D,
+  \qquad t=1,\ldots,T.
+	\label{eq:lookup}
+\end{equation}
+\begin{equation}
+  x=(x_1,\ldots,x_T)
+  \ \xrightarrow{\text{row lookup in }E}\
+  X^{(0)}\in\R^{T\times D}.
+  \label{eq:token-embed}
+\end{equation}
+
+In PyTorch, \texttt{nn.Embedding} implements this row lookup.
+\Cref{app:tokens} connects the tokenizer's IDs to a $[T,D]$ tensor.
+The complete decoder initializes its embedding entries with standard deviation
+0.02. Gradients from next-token training learn useful vectors; a randomly
+initialized embedding does not yet encode linguistic knowledge
+\citep{bengio2003neural}.
+
+\section{Causal self-attention: let each token retrieve earlier information}
+\label{sec:attention}
+
+The lookup produces one vector per token, but those vectors have not yet
+exchanged information. Predicting a continuation requires representations
+that depend on the visible prefix, not just on individual IDs. Causal
+self-attention supplies this exchange inside each decoder block, allowing
+each position to retrieve information from itself and earlier positions,
+but not from the future tokens it is meant to predict.
+
+The $T\times D$ matrix of token representations carried from block to block
+is called the \emph{residual stream}. Its name comes from \emph{residual
+connections}, which retain the current representation and add a computed
+update to it. For a decoder with $L$ blocks, we write $X^{(\ell)}$ for the
+stream after block $\ell$ and abbreviate a generic block's input as $X$:
+\begin{equation}
+ X:=X^{(\ell-1)}\in\R^{T\times D},\quad \ell=1,\ldots,L.
+ \label{eq:block-input}
+\end{equation}
+Thus the first block receives the embeddings, while every later block
+receives the preceding block's output. We suppress the layer index on weights and normalization
+modules within this generic block: each layer learns its own parameters,
+shared across positions within that layer, not across depth.
+
+\subsection{Normalize before attention}
+
+Deep networks are easier to optimize when the scale entering a sublayer is
+controlled. For one row vector $u\in\R^D$, RMSNorm computes
+\begin{equation}
+  \operatorname{rms}_{\varepsilon}(u)=
+  \sqrt{\frac{1}{D}\sum_{r=1}^{D}u_r^2+\varepsilon},
+  \qquad
+  \RMSNorm(u)=g\odot\frac{u}{\operatorname{rms}_{\varepsilon}(u)},
+  \label{eq:rmsnorm}
+\end{equation}
+where $\odot$ means elementwise multiplication: coordinate $r$ of the result
+is multiplied by $g_r$. The vector $g\in\R^D$ is a learned feature scale,
+initialized to ones, and $\varepsilon>0$ prevents division by zero.
+
+LayerNorm subtracts each row's feature mean and rescales by its centered
+standard deviation, with a stabilizing constant, before applying a learned
+scale and shift \citep{ba2016layer}.
+RMSNorm controls magnitude without re-centering, omitting the mean subtraction and
+centered-variance calculation. The original study found task performance
+comparable to LayerNorm in its evaluated settings \citep{zhang2019rmsnorm}.
+This simpler scale-control rule suits a decoder that normalizes repeatedly
+across depth. Our implementation adds no learned bias and accumulates the
+mean square in float32 for numerical stability.
+
+Where normalization acts is a separate design choice. The original
+Transformer uses \emph{post-norm}: normalize the result after adding a
+sublayer's output to its input \citep{vaswani2017attention}. We instead use
+\emph{pre-norm}: normalize the input to a sublayer, compute the sublayer,
+then add its result to the unnormalized residual stream. The input therefore
+bypasses both normalization and the sublayer along an identity path, so
+information and gradients have a direct route through successive blocks.
+Analysis of LayerNorm-based Transformers found better-behaved gradients at
+initialization with pre-norm \citep{xiong2020layer}. This motivates the
+placement; LLaMA provides the architectural precedent for combining it with
+RMSNorm \citep{touvron2023llama}. Our miniature decoder preserves this
+pre-RMSNorm layout while reducing width and depth. Let
+\begin{equation}
+  X^{(\ell-1)}=X
+  \ \xrightarrow{\RMSNorm}\
+  \widetilde X=\RMSNorm(X)\in\R^{T\times D}.
+  \label{eq:normalized-input}
+\end{equation}
+Here RMSNorm applies \cref{eq:rmsnorm} independently to each row of $X$:
+each token has its own root mean square, but all rows use the same vector
+$g$. Different normalization modules
+in the model learn separate scale vectors; sharing is across rows within one
+module.
+
+\subsection{Multi-head attention: several views of the same input}
+
+Predicting the next token can require several relationships at once: a
+nearby phrase can guide the wording, while an earlier subject identifies
+what the sentence is about. A single attention mechanism combines
+information from the visible tokens using one set of weights for each
+position.
+\emph{Multi-head attention} runs several such mechanisms, called
+\emph{heads}, in parallel, each with its own learned projections and
+attention weights \citep{vaswani2017attention}. Different heads can
+therefore emphasize different relationships in the same prefix.
+
+All heads receive the same normalized input $\widetilde X$. We use $H$
+heads of common width $D_{\mathrm{H}}=D/H$. Here $D=96$, $H=4$, and
+$D_{\mathrm{H}}=24$. Each head projects the \emph{whole}
+$D$-dimensional input into a smaller space.
+\Cref{fig:parallel-heads} summarizes these parallel paths and their combined
+output. The recombination is developed later in \cref{eq:concat,eq:output-projection}.
+\begin{figure}[htbp]
+  \centering
+  \begin{diagramframe}
+  \includegraphics[scale=\manuscriptfigurescale]{figure_parallel_heads.pdf}
+  \end{diagramframe}
+  \caption{Parallel attention heads receive the whole normalized input
+  $\widetilde X$, each with its own learned query, key, and value projections.
+  The superscript $h$ labels a head; its output $O^{(h)}$ has width
+  $D_{\mathrm{H}}=D/H$. Concatenation along the feature axis forms
+  $O_{\mathrm{cat}}$ of width $D$, and the learned output projection $W_O$
+  mixes information across heads to produce the attention update
+  $U=O_{\mathrm{cat}}W_O$.}
+  \label{fig:parallel-heads}
+\end{figure}
+
+To see how one of these parallel computations works, we follow the single-head
+path in \cref{fig:one-head} and suppress its index in the equations below.
+The index returns when the outputs are joined in \cref{eq:concat}.
+Each head uses three learned projections to form queries, keys, and values:
+\begin{equation}
+  Q=\widetilde XW_Q,\qquad
+  K=\widetilde XW_K,\qquad
+  V=\widetilde XW_V.
+  \label{eq:qkv}
+\end{equation}
+Here $W_Q,W_K,W_V\in\R^{D\times D_{\mathrm{H}}}$ are three distinct
+learned matrices, and $Q,K,V\in\R^{T\times D_{\mathrm{H}}}$.
+The operation is called \emph{self-attention} because queries, keys, and
+values all come from the same sequence. Our projections are bias-free:
+no learned offset is added to their outputs.
+A query represents what a position seeks, a key represents how a position can
+be matched, and a value carries the content retrieved after matching.
+
+For intuition, consider the prefix ``The kettle is red. Its color is''.
+The last position might seek color information: its query supplies the search
+criterion, the earlier representation of ``red'' supplies a matching key, and
+its value supplies features useful for predicting a color. These are learned
+vectors, not explicit questions or database labels, and training need not
+assign this literal role to any individual head. Separate keys and values
+allow the features used for matching to differ from the content retrieved.
+
+\begin{figure}[t]
+  \centering
+  \begin{diagramframe}
+  \includegraphics[scale=\manuscriptfigurescale]{figure_one_head.pdf}
+  \end{diagramframe}
+  \caption{The computation inside one of the parallel heads in
+  \cref{fig:parallel-heads}, with the head index suppressed.
+  The shared normalized input $\widetilde X$ produces $Q,K,V$ using this
+  head's learned projections. RoPE rotates queries and keys; the causal
+  attention weights mix the unrotated values to produce $O$. This output
+  is one of the $O^{(h)}$ matrices concatenated in \cref{fig:parallel-heads}.}
+  \label{fig:one-head}
+\end{figure}
+
+\subsection{RoPE makes the comparison position-aware}
+
+The lookup in \cref{eq:lookup} supplies token content but no explicit
+distance between tokens. ``Dog bites person'' and ``Person bites dog'' use
+the same words yet assign different roles. We therefore want a comparison
+that can depend both on what tokens represent and on their relative
+positions. Causal visibility distinguishes past from future; position
+information additionally lets the model distinguish near from far and use
+the displacement between two visible positions.
+
+Before adding position information, we compare what position $i$ seeks with
+the matching features at position $j$ using the dot product $q_i^\top k_j$.
+Here $q_i$ and $k_j$ are the corresponding rows of $Q$ and $K$, written as
+column vectors. The dot product multiplies corresponding coordinates and
+sums them into one number. The matrix $QK^\top$ collects all these comparisons,
+with $(QK^\top)_{ij}=q_i^\top k_j$; each row compares one query with every key.
+RoPE rotates queries and keys so that their comparison also reflects relative
+position. The next subsection explains how these comparisons determine which
+value information is retrieved
+\citep{vaswani2017attention,su2021roformer}.
+
+The original Transformer adds fixed sinusoidal position vectors to the input
+embeddings; learned absolute embeddings instead use a trainable vector for
+each position \citep{vaswani2017attention}. RoPE makes relative displacement
+explicit in the query--key dot product while preserving vector lengths
+\citep{su2021roformer}. This geometry, its compatibility with cached decoding,
+and its use in LLaMA motivate our choice \citep{touvron2023llama}.
+Like fixed sinusoids, RoPE needs no learned position table.
+Other relative-position methods remain possible: T5 adds learned
+distance-dependent biases to query--key comparisons \citep{raffel2020exploring}.
+RoPE can be evaluated beyond the training positions, but useful predictions
+at those lengths are not guaranteed.
+
+RoPE requires even $D_{\mathrm{H}}$. For clarity, split the $D_{\mathrm{H}}$ coordinates into
+$D_{\mathrm{H}}/2$ adjacent pairs. For this head, token $t$, and pair index
+$r\in\{0,\ldots,D_{\mathrm{H}}/2-1\}$, the objects being rotated are two-component
+column vectors:
+\begin{equation}
+ q_{t,r}=
+ \begin{bmatrix}Q_{t,2r+1}\\Q_{t,2r+2}\end{bmatrix},
+ \qquad
+ k_{t,r}=
+ \begin{bmatrix}K_{t,2r+1}\\K_{t,2r+2}\end{bmatrix}.
+ \label{eq:rope-pairs}
+\end{equation}
+The coordinates on the right are entries of the full query/key vector; the
+paired notation on the left groups two of them. We use one-based token
+indices in the paper and zero-based rotary positions $p_t=t-1$, matching
+\texttt{torch.arange} in the code. First define the rotation matrix
+\begin{equation}
+ R(\phi)=\begin{bmatrix}\cos\phi&-\sin\phi\\\sin\phi&\cos\phi\end{bmatrix}.
+ \label{eq:rotation-matrix}
+\end{equation}
+The same position-dependent rotation acts on both query and key pairs:
+\begin{equation}
+ q_{t,r}^{\mathrm{rot}}=R(p_t\omega_r)q_{t,r},
+ \qquad k_{t,r}^{\mathrm{rot}}=R(p_t\omega_r)k_{t,r}.
+ \label{eq:rope-rotation}
+\end{equation}
+The frequency is $\omega_r=\theta_{\mathrm R}^{-2r/D_{\mathrm{H}}}$ with rotary base
+$\theta_{\mathrm R}=10{,}000$ in this implementation. The rotary base is a
+fixed hyperparameter, not a learned parameter. Advancing $t$ increases the angle at
+frequency $\omega_r$, while increasing $r$ lowers that frequency, so different
+coordinate pairs turn at different rates. \Cref{fig:rope-intuition} compares
+the angles across positions and feature pairs, making the slower rotation
+of higher-index pairs visible. Rotation preserves each pair's
+length. Its relative-position property follows from
+\begin{equation}
+ \bigl(R(p_i\omega_r)q_{i,r}\bigr)^\top
+ \bigl(R(p_j\omega_r)k_{j,r}\bigr)
+ =q_{i,r}^\top R((j-i)\omega_r)k_{j,r}.
+ \label{eq:rope-relative}
+\end{equation}
+Thus the full dot product, summed over pairs, depends on the relative
+displacement $j-i$ as well as token content. For fixed unrotated queries and
+keys, this dot product is unchanged by shifting both positions by the same
+offset. This supplies the desired position-sensitive
+comparison without changing vector lengths. Queries and keys rotate; values
+remain unchanged \citep{su2021roformer,touvron2023llama}.
+Reassembling the rotated pairs in their original coordinate order for each
+row gives $Q_{\mathrm{rot}},K_{\mathrm{rot}}\in\R^{T\times D_{\mathrm{H}}}$,
+the full matrices used in the score calculation below.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[scale=\manuscriptfigurescale]{figure_ordered_vectors.pdf}
+  \caption{RoPE rotation angles across positions and feature pairs.
+  Each shaded sector shows $p_t\omega_r$, measured
+  counterclockwise from the positive horizontal axis.
+  Rows use zero-based positions $p_t=0,1,2,3$ (token indices $t=1,2,3,4$);
+  columns use pair indices $r=0,1,2,3$. With $D_{\mathrm H}=24$ and
+  $\theta_{\mathrm R}=10{,}000$, the column frequencies are approximately
+  $1$, $0.4642$, $0.2154$, and $0.1$ radians per position.
+  Angles are displayed in degrees for readability, while the equations use
+  radians. The same angle rotates both query and key pairs in
+  \cref{eq:rope-rotation}. Higher-index pairs turn more slowly.}
+  \label{fig:rope-intuition}
+\end{figure}
+
+\Cref{app:attention} connects these per-head equations to the tensor layout
+used by the implementation. We can now use the rotated queries and keys to
+determine how much information each position retrieves.
+
+\subsection{Scale, mask, and mix values}
+
+The \emph{score matrix} $S\in\R^{T\times T}$ contains pairwise
+compatibilities: entry $(i,j)$ says how strongly query $i$ matches key $j$,
+before causal masking. Scores may be negative and do not sum to one.
+The scaled dot products give
+\begin{equation}
+ S=\frac{Q_{\mathrm{rot}}K_{\mathrm{rot}}^\top}
+ {\sqrt{D_{\mathrm{H}}}}\in\R^{T\times T}.
+ \label{eq:attention-scores}
+\end{equation}
+Under the
+heuristic assumptions that query and key coordinates are zero-mean,
+unit-variance, and approximately independent, their dot product has variance
+$D_{\mathrm{H}}$. Dividing by $\sqrt{D_{\mathrm{H}}}$ restores an order-one scale and reduces
+premature softmax saturation \citep{vaswani2017attention}.
+
+The representation at position $i$ is used to predict the token at $i+1$,
+so it must not retrieve that answer or any later token. The mask $M$
+enforces this restriction:
+\begin{equation}
+  M_{ij}=\begin{cases}
+    0,&j\le i,\\
+    -\infty,&j>i.
+  \end{cases}
+  \label{eq:causal-mask}
+\end{equation}
+Thus row $i$ may use only keys already visible when predicting the next token.
+Adding the mask before softmax makes forbidden weights exactly zero.
+Masking followed by rowwise softmax converts the scores
+into the \emph{attention matrix},
+\begin{equation}
+ \begin{gathered}
+ A=\softmax(S+M)\in\R^{T\times T},\\
+ A_{ij}=\frac{\exp(S_{ij}+M_{ij})}
+ {\sum_{k=1}^{T}\exp(S_{ik}+M_{ik})}.
+ \end{gathered}
+ \label{eq:attention-weights}
+\end{equation}
+The exponential makes allowed weights positive, and division by their row
+sum normalizes them. Entry $A_{ij}$ is the weight assigned to value row $j$
+by query $i$. These weights are over input positions; vocabulary probabilities
+will be produced only after the complete decoder. Finally the \emph{output matrix}
+contains the retrieved feature vectors:
+\begin{equation}
+ O=AV\in\R^{T\times D_{\mathrm{H}}}.
+ \label{eq:attention}
+\end{equation}
+In particular, $O_{i,:}=\sum_{j\le i}A_{ij}V_{j,:}$.
+Each output row is a weighted average of visible value rows, not another
+probability distribution over tokens.
+\Cref{fig:causal-mask} follows the scores $S$ through the mask $M$ to the
+weights $A$, showing how masking removes access to future positions.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[scale=\manuscriptfigurescale]{figure_causal_mask.pdf}
+  \caption{The matrices in \cref{eq:attention-scores,eq:causal-mask,eq:attention-weights}.
+  (a) Illustrative scaled scores $S$ drawn from a standard normal
+  distribution with NumPy seed 4. (b) Additive mask $M$, zero on and
+  below the diagonal and $-\infty$ above it. (c)
+  $A=\softmax(S+M)$, computed rowwise. Forbidden weights are
+  zero and each unrounded row sums to one. Row $i$ is a query position and
+  column $j$ a key position; the four positions are schematic, not the actual
+  BPE sequence in \cref{fig:token-windows}.}
+  \label{fig:causal-mask}
+\end{figure}
+
+The mathematical mask uses $-\infty$. In finite-precision code, our inspectable
+path uses the smallest representable number as a practical surrogate; after a
+stable float32 softmax its forbidden probabilities underflow to zero.
+\Cref{app:attention} implements the score, mask, softmax, and value sum in
+\cref{eq:attention-scores,eq:causal-mask,eq:attention-weights,eq:attention}.
+This path returns attention weights when they are requested for inspection.
+
+During ordinary training and generation, the module uses PyTorch's
+scaled dot-product attention interface with causal masking enabled. PyTorch
+selects a backend based on the inputs, device, and installed build, with a
+general math implementation available as a fallback
+\citep{pytorch2026sdpa}. This preserves the scaled-attention semantics, although
+different kernels and reduction orders need not be bitwise identical. A test
+compares the two paths within a numerical tolerance.
+
+\subsection{Join the heads, project the result, and add the residual}
+
+We now restore the head index: $O^{(h)}$ is the output of head $h$, obtained
+from the preceding equations using that head's own learned matrices
+$W_Q^{(h)},W_K^{(h)},W_V^{(h)}$. With $H$ heads and $D_{\mathrm{H}}=D/H$,
+their outputs are concatenated:
+\begin{equation}
+  O_{\mathrm{cat}}=\operatorname{Concat}(O^{(1)},\ldots,O^{(H)})
+  \in\R^{T\times D}.
+  \label{eq:concat}
+\end{equation}
+Concatenation places the head outputs side by side without mixing their
+coordinates. The learned output projection $W_O\in\R^{D\times D}$ lets each
+output feature combine contributions from multiple heads in the residual
+stream's coordinates:
+\begin{equation}
+  U=\operatorname{MHA}(\widetilde X)=O_{\mathrm{cat}}W_O
+  \in\R^{T\times D}.
+  \label{eq:output-projection}
+\end{equation}
+The concatenation and projection stages complete the parallel paths shown
+in \cref{fig:parallel-heads}.
+
+The projected result $U$ is an update, whereas $X$ is the original input
+preserved along the residual path. Combining
+\cref{eq:normalized-input,eq:attention,eq:concat,eq:output-projection}, the
+complete path is \mbox{$X\mapsto\widetilde X\mapsto O^{(h)}\mapsto
+O_{\mathrm{cat}}\mapsto U$}. All heads have now contributed, and the attention
+sublayer returns to the original width $[T,D]$.
+
+Before adding $U$ to the residual stream, we can apply \emph{dropout}, an
+optional training regularizer. It randomly zeros entries of the update and
+rescales retained entries by the inverse keep probability, discouraging the
+network from relying on particular activations \citep{srivastava2014dropout}.
+Dropout is disabled during evaluation, and the fitting demonstration in
+\cref{app:reproduction} sets its probability to zero during training as well.
+The residual update is
+\begin{equation}
+  Y=X+\operatorname{Dropout}(U).
+  \label{eq:attention-residual}
+\end{equation}
+At evaluation time, or with dropout probability zero,
+$Y=X+U$.
+The identity term $X$ preserves a direct information and gradient path
+\citep{he2016deep}. This normalization--sublayer--residual pattern occurs once
+more in the feed-forward half of the block.
+
+\section{Decoder and generation: transform features and produce a reply}
+\label{sec:block}
+
+Attention exchanges information across positions, but once its weights are
+fixed its output is a weighted linear combination of values followed by a
+linear projection. The first residual addition produces $Y$ in
+\cref{eq:attention-residual}, which now combines each token's earlier features
+with retrieved context. A feed-forward network (FFN) transforms this enriched
+representation independently at each position: it expands the features,
+applies a nonlinear gate, and projects them back to width $D$. For example,
+features for a subject and a retrieved attribute can interact to form a new
+local feature useful for predicting the next token. Attention itself is
+already nonlinear through softmax; the FFN adds a distinct learned
+transformation of features within each position.
+
+\subsection{Use a position-wise SwiGLU feed-forward network}
+
+We choose SwiGLU because its smooth, input-dependent gate lets one learned
+feature projection modulate another, rather than applying a fixed threshold
+as ReLU does. The original controlled GLU-variant experiments found benefits
+over ReLU and GELU in their tested settings, and LLaMA adopted SwiGLU
+\citep{shazeer2020glu,touvron2023llama}.
+For a scalar $a$, its SiLU (also called Swish with $\beta=1$) activation is
+\begin{equation}
+  \operatorname{SiLU}(a)=a\sigma(a)=\frac{a}{1+e^{-a}}.
+  \label{eq:silu}
+\end{equation}
+Here $\sigma$ is the logistic sigmoid. Applied to a vector, SiLU acts
+coordinate by coordinate. For one normalized
+row $u$ of $\RMSNorm(Y)$, the complete bias-free FFN is
+\begin{equation}
+  \operatorname{FFN}(u)=
+  \left[\operatorname{SiLU}(uW_{\mathrm{gate}})
+  \odot(uW_{\mathrm{up}})\right]W_{\mathrm{down}},
+  \label{eq:ffn}
+\end{equation}
+where $W_{\mathrm{gate}},W_{\mathrm{up}}\in\R^{D\times D_{\mathrm{FFN}}}$
+and $W_{\mathrm{down}}\in\R^{D_{\mathrm{FFN}}\times D}$ are learned matrices.
+The input-dependent factor $\operatorname{SiLU}(uW_{\mathrm{gate}})$ modulates
+the features in $uW_{\mathrm{up}}$ coordinate by coordinate. These gate values
+are not probabilities: they can be negative or greater than one.
+The same weights act on every row of $\RMSNorm(Y)$, so the FFN changes
+features within a token without communicating between positions.
+
+SwiGLU has three projection matrices instead of two. We use
+$D_{\mathrm{FFN}}=8D/3=256$, giving $3DD_{\mathrm{FFN}}=8D^2$ weights, the same
+count as a bias-free two-matrix $D$--$4D$--$D$ FFN. This controls parameter
+count; it is not by itself a guarantee of equal execution time.
+
+\Cref{app:decoder} maps the three learned matrices and elementwise gate to
+PyTorch operations. Optional dropout acts after the down-projection, before
+the residual addition.
+
+The second pre-norm residual update is
+\begin{equation}
+  X^{(\ell)}:=X'=Y+\operatorname{Dropout}\!\left(
+       \operatorname{FFN}(\RMSNorm(Y))
+     \right).
+  \label{eq:ffn-residual}
+\end{equation}
+This completes the block shown in \cref{fig:decoder-block}:
+$X\to Y\to X'$, all of shape $[T,D]$. Its two
+RMSNorm modules have independent learned scales. Dropout acts on each
+computed update before its residual addition.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{compactdiagramframe}
+  \includegraphics[scale=\manuscriptfigurescale]{figure_decoder_block.pdf}
+  \end{compactdiagramframe}
+  \caption{One pre-normalized decoder block. The residual stream keeps shape
+  $[T,D]$ while attention communicates across positions and the SwiGLU FFN
+  transforms each position. The first sum produces $Y$, which feeds both
+  the second RMSNorm and the residual bypass around the FFN.}
+  \label{fig:decoder-block}
+\end{figure}
+
+\subsection{Stack blocks and score the vocabulary}
+
+We stack decoder blocks so that successive rounds of retrieval and feature
+transformation can refine each token's representation. Starting from
+$X^{(0)}$ in \cref{eq:lookup}, use \cref{eq:ffn-residual} to obtain
+each $X^{(\ell)}$. Applying $L$ blocks yields $X^{(L)}$, still
+$[T,D]$. Only now, after building the decoder's internal representation, do we
+ask it to score the possible next subwords. A final RMSNorm and learned
+vocabulary projection provide this readout: the $D$ coordinates of a token's
+contextual representation are learned features, not scores for the $\Nv$
+candidate IDs. The projection associates a learned $D$-dimensional
+\emph{output embedding} with each candidate and takes its dot product with
+the normalized contextual vector to obtain a score.
+
+We could learn a separate output table. Here input tokens and output
+candidates share the same vocabulary, and their embedding vectors both have
+width $D$. We choose \emph{weight tying}: the input table $E$ also supplies
+the output embeddings \citep{press2017using}.
+Row $E_{v,:}$ represents ID $v$ when it enters the model and provides the
+scoring direction for ID $v$ when it is a candidate continuation. The decoder
+learns to transform the prefix into a contextual vector suitable for these
+comparisons. The projection ranks possible continuations; it does not undo
+embedding lookup or reconstruct the input token.
+Together, the dot products form the \emph{logit matrix} $Z$. A logit is an
+unnormalized real-valued score, not a probability. Each of the $T$ rows
+contains one score for each of the $\Nv$ possible next IDs:
+\begin{equation}
+  Z=\RMSNorm(X^{(L)})E^\top,
+  \quad Z\in\R^{T\times\Nv}.
+  \label{eq:logits}
+\end{equation}
+Specifically, entry $Z_{t,v}$ scores ID $v$ as the continuation after
+$(x_1,\ldots,x_t)$. Row $Z_{t,:}$ therefore predicts $x_{t+1}$, not the
+token already at position $t$. The final row
+$z_T:=Z_{T,:}\in\R^{\Nv}$ is the distribution's score vector for continuing
+the current prompt. The vocabulary softmax in \cref{sec:generation} converts
+that vector into probabilities.
+
+Sharing $E$ removes the $\Nv D$ parameters of a separate output table
+(38,400 in our example), so the two roles together require $\Nv D$ rather
+than $2\Nv D$ weights. During training, gradients from both roles update the
+same parameter, coupling the learned input representations and output
+scoring directions \citep{press2017using}. This is a useful parameter-sharing
+constraint for our miniature model. It saves parameter storage while keeping
+the same computation for scoring the vocabulary.
+
+\Cref{fig:backbone} places these stages in the full generation loop, from
+embedding lookup through vocabulary scoring and selection of the next ID.
+The implementation combines embedding lookup, $L$ blocks, final normalization,
+and vocabulary projection in that order. \Cref{app:decoder} gives this
+forward path and its optional embedding-dropout step. For $B$ sequences
+processed together, the output has shape
+$[B,T,\Nv]$; \cref{sec:windows} develops this batch axis.
+
+The current implementation computes all $T$ logit rows on every forward
+pass. Training uses all rows against shifted targets, while generation uses
+the final row for each sequence. After processing the prompt, a cached
+implementation reuses earlier keys and values and can return logits of shape
+$[B,1,\Nv]$ for each newly appended token. \Cref{sec:kv-cache,sec:rope-cache}
+explain how caching preserves the prediction while avoiding repeated work.
+
+\begin{figure}[!t]
+  \centering
+  \begin{compactdiagramframe}
+  \includegraphics[scale=\manuscriptfigurescale]{figure_backbone.pdf}
+  \end{compactdiagramframe}
+  \caption{The complete decoder-only language model.
+  RoPE acts inside attention, so the residual stream starts with token embeddings.}
+  \label{fig:backbone}
+\end{figure}
+
+\Cref{tab:parameters} gives the complete count of distinct learned
+parameters for the demonstration configuration.
+\begin{table}[htbp]
+  \centering
+  \caption{Distinct learned parameters for
+  $\Nv=400$, $D=96$, $D_{\mathrm{FFN}}=256$, $H=4$, and $L=3$.}
+  \label{tab:parameters}
+  \fontsize{10}{12}\selectfont
+  \begin{tabular}{lrr}
+    \toprule
+    Component & Formula & Parameters\\
+    \midrule
+    Tied token embedding and LM head & $\Nv D$ & 38,400\\
+    Attention projections per block & $4D^2$ & 36,864\\
+    SwiGLU projections per block & $3DD_{\mathrm{FFN}}$ & 73,728\\
+    Two RMSNorm scales per block & $2D$ & 192\\
+    Three decoder blocks & $3(110{,}784)$ & 332,352\\
+    Final RMSNorm scale & $D$ & 96\\
+    \midrule
+    Total & & \textbf{370,848}\\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The shapes summarize the division of work. Every residual addition remains
+$[T,D]$; attention temporarily uses $[H,T,D_{\mathrm{H}}]$; the FFN temporarily uses
+$[T,D_{\mathrm{FFN}}]$; only the language-model head changes the last dimension
+to $\Nv$.
+
+\subsection{Autoregressive generation appends one subword}
+\label{sec:generation}
+
+The final-row logits from \cref{eq:logits} describe one next-token decision.
+Generation converts these scores into probabilities, chooses one ID, and
+appends it to the prefix. Repeating the same process with the extended
+prefix is \emph{autoregressive generation}.
+
+For next-token logits $z\in\R^{\Nv}$, temperature $\tau>0$ gives
+\begin{equation}
+  p_v=\frac{\exp(z_v/\tau)}
+  {\sum_{j=0}^{\Nv-1}\exp(z_j/\tau)},\qquad 0\le v<\Nv.
+  \label{eq:sampling}
+\end{equation}
+Small $\tau$ sharpens the distribution; large $\tau$ flattens it. Greedy
+decoding chooses the largest logit. Sampling instead draws a token at random
+according to its probability. Unrestricted sampling is valid, but many
+low-probability candidates can collectively receive substantial probability.
+Restricting the candidate set is an optional decoding policy that suppresses
+this tail and trades some diversity for more likely continuations; it does
+not change the model's vocabulary or guarantee a better answer
+\citep{holtzman2020curious}.
+
+Top-$k$ sampling retains the highest-scoring $k$ candidates (including cutoff
+ties in our implementation). Top-$p$ sampling uses a cutoff $p_{\mathrm{cut}}$:
+for $0<p_{\mathrm{cut}}<1$, our rule retains the
+descending-probability prefix through the first token whose cumulative
+probability exceeds $p_{\mathrm{cut}}$; $p_{\mathrm{cut}}=1$ disables this filter
+\citep{holtzman2020curious}. If $\mathcal S$ is the nonempty set retained by
+these filters, sampling must renormalize the remaining probabilities:
+\begin{equation}
+ \widehat p_v=
+ \begin{cases}
+ p_v/\sum_{j\in\mathcal S}p_j,&v\in\mathcal S,\\
+ 0,&v\notin\mathcal S.
+ \end{cases}
+ \label{eq:filtered-sampling}
+\end{equation}
+The implementation sets excluded logits to $-\infty$ and applies softmax
+again before drawing one ID from the resulting categorical distribution. When both filters are requested,
+top-$p$ is applied to the already top-$k$-filtered distribution.
+
+The configured context limit $T_{\max}$ is the maximum number of input
+positions per forward pass; our example uses $T_{\max}=64$. The actual
+input length $T$ may be shorter, but must satisfy $T\le T_{\max}$.
+The simplest decoding rule is greedy generation: keep the most recent tokens
+that fit within this limit, compute their logits, append the ID with
+the largest final-row score, and repeat. Inference uses evaluation mode,
+which disables dropout, and does not record gradients. \Cref{app:generation}
+gives this loop in PyTorch. The repository's generation method also supports
+temperature, top-$k$, and top-$p$ sampling; retaining one candidate gives the
+same greedy choice when the largest logit is unique.
+
+The leading batch dimension lets generation run several sequences together;
+for one conversation, $B=1$. Detokenization of all accumulated IDs produces
+the displayed string. An end token or length limit must stop the loop; the
+architecture itself has no concept of being finished.
+
+\section{Training: learn from known sequences and verify the model}
+\label{sec:training}
+
+We have now seen how the decoder extends a prefix using its current
+parameters. Training adjusts those parameters using known text: at each
+position, the observed next token supplies a target for the model's
+prediction. Teacher forcing lets us evaluate these predictions together;
+cross-entropy then measures their agreement with the observed text and
+supplies the loss for a parameter update.
+
+\subsection{Predict the next token with teacher forcing}
+\label{sec:windows}
+
+Consider a known token sequence $(x_1,\ldots,x_{T+1})$. Starting with its
+first token $x_1$, follow the autoregressive prediction process in
+\cref{sec:generation}. At position $t$, the model reads $(x_1,\ldots,x_t)$.
+Applying the softmax in \cref{eq:sampling} to its logit row $Z_{t,:}$, with
+temperature $\tau=1$ and no candidate filtering, gives $p_{t,v}$: the
+probability that vocabulary ID $v$ follows this prefix. Instead of selecting
+a token from the model's distribution for the next step, supply the observed
+token $x_{t+1}$. This is \emph{teacher forcing}. The known next token is
+$y_t=x_{t+1}$, and $p_{t,y_t}$ is the probability assigned to that answer.
+
+Teacher forcing need not execute these steps one at a time. Since the input
+tokens $(x_1,\ldots,x_T)$ are already known, the decoder can compute all $T$
+logit rows in one forward pass. The causal mask in \cref{eq:causal-mask}
+still restricts position $t$ to its prefix $(x_1,\ldots,x_t)$, preventing it
+from reading the future occurrence it must predict.
+The model therefore computes all $p_{t,v}$ in parallel, while the
+corresponding targets are
+$(y_1,\ldots,y_T)=(x_2,\ldots,x_{T+1})$.
+\Cref{fig:training-generation} contrasts teacher-forced training with
+generation. Its training panel also shows the loss and parameter-update
+stages developed in \cref{sec:loss}.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[scale=\manuscriptfigurescale]{figure_training_generation.pdf}
+  \caption{The two uses of the same decoder. (a) Teacher forcing supplies
+  observed next tokens in the dashed conceptual loop; logits feed
+  cross-entropy directly. All $T$ positions are evaluated together before
+  one batch loss and parameter update. The outer training return starts
+  the next batch using the updated parameters. (b) Inference selects one ID from the final-row
+  prediction and repeats with a longer prefix without changing parameters.
+  At prefix length $n$, the inference panel retains the $B=1$ batch axis:
+  its $z_n\in\R^{1\times\Nv}$ is the batched view of the final-row score
+  vector $z_T\in\R^{\Nv}$ defined after \cref{eq:logits}, with $T=n$.}
+  \label{fig:training-generation}
+\end{figure}
+
+For efficiency, a \emph{batch} processes $B$ sequences together. Stacking
+their length-$T$ input arrays adds a batch axis, giving shape $[B,T]$; the
+targets are stacked in the same order. Target $y_{b,t}$ is the observed ID
+immediately following position $t$ in sequence $b$. Attention stays within each row,
+never across sequences. Here $T$ counts input positions, $B$ counts
+sequences, and $BT$ counts the terms used in the training loss. Our example
+uses $T=T_{\max}=64$. \Cref{tab:training-shapes} summarizes the batched
+shapes; \cref{app:windows} gives the slicing and stacking implementation.
+\begin{table}[H]
+  \centering
+  \caption{One input sequence and a batch of $B$ sequences. Each sequence
+  has $T$ input positions and $T$ corresponding next-token targets.}
+  \label{tab:training-shapes}
+  \fontsize{10}{12}\selectfont
+  \begin{tabular}{lll}
+    \toprule
+    Quantity & One sequence & Training batch\\
+    \midrule
+    Input IDs & $[T]$ & $[B,T]$\\
+    Token/Residual vectors & $[T,D]$ & $[B,T,D]$\\
+    Head tensors & $[H,T,D_{\mathrm{H}}]$ & $[B,H,T,D_{\mathrm{H}}]$\\
+    Logits & $[T,\Nv]$ & $[B,T,\Nv]$\\
+    Targets & $[T]$ & $[B,T]$\\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\FloatBarrier
+
+\subsection{Use cross-entropy and backpropagation}
+\label{sec:loss}
+
+To compute a batch loss, add the sequence index $b$ to the probabilities
+introduced in \cref{sec:windows}, giving $p_{b,t,v}$.
+Let $Z_{b,t,v}$ be the vocabulary logit for ID $v$ at position $t$ in batch
+row $b$, as produced by the batched version of \cref{eq:logits}. With
+temperature one and no candidate filtering, the probability for vocabulary
+item $v$ and the probability assigned to the known answer $y_{b,t}$ are
+\begin{equation}
+ p_{b,t,v}=\frac{\exp Z_{b,t,v}}{\sum_{j=0}^{\Nv-1}\exp Z_{b,t,j}},
+ \qquad p_{b,t,y_{b,t}}=\left.p_{b,t,v}\right|_{v=y_{b,t}}.
+ \label{eq:target-probability}
+\end{equation}
+
+Conditioned on the first token, the probability assigned to the remaining
+observed sequence is the product of its next-token probabilities in
+\cref{eq:target-probability}. Maximizing this likelihood is
+equivalent to minimizing its negative logarithm, which turns the product
+into a sum of next-token losses \citep{bengio2003neural}. Averaging over all
+$BT$ targets gives
+\begin{equation}
+  \mathcal L=-\frac{1}{BT}\sum_{b=1}^{B}\sum_{t=1}^{T}
+  \log p_{b,t,y_{b,t}}.
+  \label{eq:cross-entropy}
+\end{equation}
+All $BT$ terms are included because every position is valid in these
+fixed-length sequences. Padding would require an explicit valid-token mask and
+a corresponding change to the denominator.
+PyTorch cross-entropy accepts logits directly and combines log-softmax with
+indexing in a numerically stable operation. Flattening $[B,T,\Nv]$ to
+$[BT,\Nv]$ and $[B,T]$ targets to $[BT]$ preserves their matching $(b,t)$
+order. The model computes the loss whenever shifted targets are supplied.
+\Cref{app:training} gives the optimizer setup and training step.
+
+Each update clears the previous gradients, differentiates the current scalar
+loss, clips the global gradient norm to at most one, and updates the learned
+parameters. Automatic differentiation carries gradients through every
+learned component. RoPE has no learned table, but its rotations pass
+gradients to queries and keys. AdamW decouples weight decay from the adaptive
+update \citep{loshchilov2019adamw}; PyTorch supplies tensors, autograd, and
+modules \citep{paszke2019pytorch}.
+
+\subsection{Check the training-to-reply path}
+\label{sec:invariants}
+
+The supplied example connects the training objective to our opening message.
+It fits a repeated six-dialogue corpus, then generates from the formatted
+greeting. Greedy decoding produces:
+\begin{quote}\small\ttfamily
+User: Hello, how are you?\newline
+Assistant: I am doing well, thank you.
+\end{quote}
+
+This is an end-to-end implementation check: tokenization, the decoder, loss,
+parameter updates, and generation work together to fit a known continuation.
+It demonstrates controlled fitting, not general language ability or
+generalization: the corpus is repetitive, sampled sequences overlap, and the nominal
+validation split contains the same dialogue templates. The full recipe and
+optional repeated-seed records are given in \cref{app:reproduction}.
+
+Successful fitting alone does not establish correct target alignment,
+causality, or agreement with the intended equations. We therefore check the
+next-token shift in \cref{sec:windows}, verify that changing future IDs leaves
+earlier logits in \cref{eq:logits} unchanged, and compare explicit attention
+with PyTorch's optimized implementation. \Cref{app:invariants} details these
+and the component-level checks, with the corresponding tests provided in the
+repository. They provide a baseline for evaluating the implementation changes
+discussed next.
+
+\section{Efficient implementation: preserve the model while reducing work}
+\label{sec:implementation}
+
+The preceding sections define what the decoder computes and how its parameters
+are learned. We can now ask how to execute that same computation efficiently.
+This distinction is essential: an execution optimization should preserve the
+specified outputs within numerical tolerance, whereas changing head sharing
+or token visibility changes the model itself. The supplied baseline uses
+PyTorch's attention dispatch and recomputes prefixes; the caching mechanism
+below is an extension to that implementation.
+
+\subsection{KV caching avoids recomputing the prefix}
+\label{sec:kv-cache}
+
+The loop in \cref{sec:generation} recomputes every earlier position on each iteration. With
+evaluation mode, fixed parameters, fixed positions, and a causal mask, adding
+a later token cannot change an earlier token's hidden states. An implementation
+can therefore save each layer's keys and values and process only the newly
+appended token. Processing the whole prompt once is called \emph{prefill};
+processing one subsequent token is a \emph{decode step}. Queries need not be
+cached because a new step uses only its new query
+\citep{shazeer2019fast}.
+\Cref{fig:kv-cache} traces prefill and one subsequent decode step, separating
+the new query from the cached keys and values and showing how old and new
+entries are used together.
+
+For a current prefix of $n$ tokens, $L$ layers, $H_{\mathrm{kv}}$ key/value
+heads of width $D_{\mathrm{H}}$, and $B$ sequences, the cache stores
+\begin{equation}
+  N_{\mathrm{cache}}=2LBnH_{\mathrm{kv}}D_{\mathrm{H}}
+  \quad\text{scalar elements}.
+  \label{eq:cache-memory}
+\end{equation}
+The factor two counts keys and values; multiply by bytes per element for
+memory. For this model ($L=3$, $H_{\mathrm{kv}}=H=4$, $D_{\mathrm{H}}=24$), one
+64-token sequence would require 36,864 float32 elements, or 144 KiB, excluding
+weights, temporary activations, and allocator overhead.
+
+With $D_{\mathrm{FFN}}$ proportional to $D$, a fresh full-prefix pass costs
+$O(L(nD^2+n^2D))$ for one sequence, whereas a cached step costs
+$O(L(D^2+nD))$. These estimates exclude vocabulary scoring and cache-copy
+overhead. Caching removes repeated tokenwise projections and FFNs and avoids
+recomputing previous query rows; the new query still reads all $n$ keys and
+values. Prefill retains its full-prompt cost. Thus the trade-off is linear
+persistent cache memory in exchange for less repeated computation, with
+attention still linear in prefix length per decode step.
+
+Multi-query attention (MQA) retains $H$ query heads but gives all of them one
+shared key head and one shared value head. Grouped-query attention (GQA)
+uses $1<H_{\mathrm{kv}}<H$: each group of query heads shares one key/value
+pair, with $H_{\mathrm{kv}}$ dividing $H$ for equally sized groups
+\citep{shazeer2019fast,ainslie2023gqa}. Relative to MHA, their cache sizes
+are $1/H$ and $H_{\mathrm{kv}}/H$, respectively, for fixed $D_{\mathrm{H}}$. They also
+reduce key/value projection work and the unique cached data that must be read.
+Each query head still forms its own probabilities and output, so the number
+of query comparisons is not reduced by the same factor. Sharing changes the
+parameterization and can affect model quality; it is not a drop-in cache
+optimization for an unchanged MHA checkpoint.
+
+\begin{figure}[!t]
+  \centering
+  \begin{diagramframe}
+  \includegraphics[scale=\manuscriptfigurescale]{figure_kv_cache.pdf}
+  \end{diagramframe}
+  \caption{Cache construction and reuse for one head, with the head and batch
+  indices omitted. Quoted text and the two prompt tokens are schematic.
+  Prefill saves rotated keys and unrotated values and selects the first
+  continuation. Only the new token's current-layer representation is
+  projected; its query and key rotate at position 2.
+  Only keys and values are cached: the temporary query attends to all three
+  cached positions, including its own. Earlier entries are neither
+  recomputed nor rotated again, and the updated cache is retained for the
+  next step. Each decoder layer maintains its own cache.}
+  \label{fig:kv-cache}
+\end{figure}
+
+\subsection{Implement cached decoding with rotary positions}
+\label{sec:rope-cache}
+
+RoPE and caching are compatible because a key depends on its original
+position, not the final sequence length. Let $n$ be the number of tokens
+already cached before this step. The next token must use zero-based rotary
+position $n$, not position zero.
+Project the new row, rotate only its query and key using the cosine/sine row
+at $n$, then append along the sequence axis. For one head, we again omit the
+head index: $K_{\mathrm{cache}}$ stores rotated keys and $V_{\mathrm{cache}}$
+stores unrotated values. The new column vectors are transposed into rows:
+\begin{equation}
+ \begin{aligned}
+ K_{\mathrm{cache}}&\leftarrow
+   \operatorname{Concat}_{\mathrm{time}}\!
+   (K_{\mathrm{cache}},k_{\mathrm{new}}^{\mathrm{rot}\top}),\\
+ V_{\mathrm{cache}}&\leftarrow
+   \operatorname{Concat}_{\mathrm{time}}\!
+   (V_{\mathrm{cache}},v_{\mathrm{new}}^\top).
+ \end{aligned}
+ \label{eq:cache-append}
+\end{equation}
+Every layer and key/value head maintains its own cache pair.
+Before appending, each PyTorch cache has shape $[B,H_{\mathrm{kv}},n,D_{\mathrm{H}}]$;
+the new slice has shape $[B,H_{\mathrm{kv}},1,D_{\mathrm{H}}]$. Concatenating on
+\texttt{dim=-2} increases the length to $n+1$. Cached keys must not be rotated again.
+After appending, the one-token query may attend every cached key, including
+its own. For a chunk of $c$ new tokens, rotate at positions
+$n,\ldots,n+c-1$ and allow a local query $i$ to see global keys $j\le n+i$
+(both indices zero-based). A plain top-left triangular mask for a rectangular
+query/key matrix would hide valid past keys; the mask must include the offset.
+
+To extend \path{example.py}, add a position offset to the RoPE slicing and
+pass one cache pair into and out of each block. Validate each cached logit
+against the uncached forward pass with identical positions and evaluation
+settings. The baseline supplied here recomputes prefixes and caps them at
+the context length. Beyond that limit it crops and renumbers the context;
+simply evicting a cached prefix is not generally equivalent, because retained
+hidden states may already contain information from discarded tokens. A cache
+extension should first be checked within the configured context length.
+
+\subsection{Know where computation and memory go}
+
+For batch size $B$ and $L$ layers, dense attention defines $BHL$ score matrices
+of shape $T\times T$. Its leading arithmetic cost is $O(BLT^2D)$ and a naive
+implementation stores $O(BLHT^2)$ attention elements for backpropagation.
+Across the stack, learned projections and FFNs cost approximately
+$O(BLTD^2)$ and $O(BLTD D_{\mathrm{FFN}})$. Constants, saved activations, and
+hardware utilization matter in practice; which term dominates depends on both
+sequence length and width \citep{vaswani2017attention}.
+
+FlashAttention computes the same exact-attention semantics in tiles to reduce
+transfers between slow and fast memory; it is an execution algorithm rather
+than a new attention rule, but floating-point results need not be bitwise
+identical across kernels \citep{dao2022flashattention}. Mixed precision reduces storage and can
+accelerate matrix multiplication, while reductions such as RMS and softmax are
+often accumulated in float32. Gradient checkpointing trades recomputation for
+activation memory. Distributed methods partition different axes, but each must
+preserve the shape and masking contracts established here.
+
+\subsection{Batch useful work and manage variable lengths}
+
+The batch axis introduced in \cref{sec:windows} also affects hardware
+utilization. Its benefits must be separated from mathematical complexity.
+Batching does not reduce the mathematical work for the same unpadded sequences:
+$B$ separate forward passes and one batched pass perform the same leading
+number of floating-point operations. Larger matrix operations and reuse of
+model weights can, however, improve GPU utilization and throughput
+\citep{yu2022orca}. The benefit depends on hardware and workload; a larger
+batch also requires more activation memory. Our fixed-length sequences require
+no padding. With variable-length examples, padding to the longest sequence
+can increase work even when padded entries are excluded from the loss.
+
+Length-based grouping and sequence packing reduce padding waste. Packing
+puts several examples into one tensor and must preserve the intended
+attention boundaries between unrelated sequences \citep{krell2021packing}.
+In serving systems, continuous batching admits and retires requests between
+decode iterations to keep the device occupied \citep{yu2022orca}; paged KV
+caches reduce memory fragmentation and support flexible allocation
+\citep{kwon2023pagedattention}. These techniques address different sources
+of waste: paging alone does not remove padding arithmetic.
+
+\section{Conclusion: from the miniature model to modern systems}
+\label{sec:modern}
+
+Following one message has connected token representations, causal attention,
+nonlinear feature transformations, residual updates, and vocabulary scores
+to a runnable decoder. Pre-RMSNorm, RoPE, SwiGLU, bias-free projections, and
+a tied vocabulary head give this miniature model a representative modern
+design. Likelihood training, generation, and equation-linked tests complete
+the example. \Cref{tab:modern-comparison} places these choices alongside the
+original Transformer and documented contemporary systems. The comparison
+shows how larger models vary their parameter sharing, connectivity, and
+residual computation; it is an architectural comparison, not a performance
+ranking.
+
+The comparison is limited by public architectural disclosure. In the
+documentation reviewed for this comparison, OpenAI lists GPT-6 Astra and
+GPT-6.1 Sol, while Anthropic lists Claude Opus 5.5 and Fable 5.1
+\citep{openai2026models,anthropic2026models}. The product documentation and
+Anthropic system cards reviewed for this comparison do not specify the
+normalization, position, FFN, and attention choices needed to fill these cells
+\citep{anthropic2026opus55,anthropic2026fable51}. These models therefore have
+no architecture rows in the table.
+
+\subsection{Separate model changes from execution changes}
+
+The baseline supports two kinds of development. Fused kernels, tiled
+attention, KV caching, and equivalent tensor layouts aim to preserve the
+computed function within numerical tolerance. Other changes alter parameterization or information
+flow: grouped-query attention shares key/value heads, mixture-of-experts FFNs
+activate selected parameter groups \citep{fedus2022switch}, sparse attention changes which positions
+communicate, and context-extension methods alter RoPE beyond its training
+range. This distinction matters when comparing speed, memory, quality, and
+checkpoint compatibility.
+
+Modern systems also depend on choices outside the block: tokenizer coverage,
+data filtering, objective mixtures, optimizer schedules, regularization,
+instruction tuning, preference optimization, retrieval, tool use, and
+evaluation. A correct attention implementation cannot compensate for an
+ill-defined data or evaluation pipeline. In particular, conclusions about
+parameter count, token count, and compute require experiments at a scale this
+miniature example does not cover \citep{hoffmann2022training}.
+
+\begin{landscape}
+\thispagestyle{empty}
+% The rotated table page retains an upright, centered page number.
+\AddToShipoutPictureFG*{\AtPageUpperLeft{%
+  \put(\dimexpr\paperwidth-55pt\relax,-.5\paperheight){%
+    \makebox(0,0){\rotatebox[origin=c]{90}{\normalfont\normalsize\thepage}}}%
+}}
+\vspace*{\fill}
+\begin{table}[H]
+  \centering
+  \caption{Architectural choices in the original Transformer, documented
+  selected contemporary models, and the miniature decoder. For multimodal models,
+  the comparison concerns the causal text backbone, not the vision encoder.
+  Sources were checked through 13 October 2026.}
+  \label{tab:modern-comparison}
+  \fontsize{10}{12}\selectfont
+  \setlength{\tabcolsep}{4.5pt}
+  \begin{tabularx}{\linewidth}{@{}P{0.145\linewidth}P{0.115\linewidth}P{0.175\linewidth}P{0.105\linewidth}P{0.115\linewidth}YP{0.16\linewidth}@{}}
+    \toprule
+    System & Topology & Attention & Position & FFN\textsuperscript{a} & FFN structure & Norm / layout\\
+    \midrule
+    \mbox{Transformer (2017)}\newline\citep{vaswani2017attention} & \mbox{Encoder--decoder} & MHA\textsuperscript{b} & \mbox{Added sinusoids} & ReLU\textsuperscript{c} & Dense & LayerNorm / post-norm\\
+    \addlinespace[6pt]
+    Llama 3\newline\citep{grattafiori2024llama3} & Decoder-only & GQA\textsuperscript{d} & RoPE\textsuperscript{e} & SwiGLU\textsuperscript{f} & Dense & RMSNorm\textsuperscript{g} / pre-norm\\
+    \addlinespace[6pt]
+    \mbox{GLM-5.3-Flash}\newline\citep{zai2026glm53flash,huggingface2026glm5next} & Decoder-only & KDA\textsuperscript{h} +\newline\mbox{sparse MLA\textsuperscript{i} (DSA\textsuperscript{j})} & NoPE\textsuperscript{k} (text) & \mbox{Clipped SwiGLU} & Dense +\newline\mbox{sparse MoE\textsuperscript{m}} & RMSNorm / pre-norm;\newline mHC\textsuperscript{l}\\
+    \addlinespace[6pt]
+    Kimi K3\newline\citep{kimi2026k3,kimi2026k3implementation} & Decoder-only & KDA +\newline\mbox{gated MLA} & NoPE (MLA) & SiTU-GLU\textsuperscript{n} & Dense +\newline\mbox{sparse MoE} & RMSNorm / pre-norm;\newline AttnRes\textsuperscript{o}\\
+    \addlinespace[6pt]
+    \mbox{DeepSeek-V4.1-Flash}\newline\citep{deepseek2026v41,deepseek2026v41implementation} & Causal\newline\mbox{encoder--decoder} & CSA2\textsuperscript{p} +\newline\mbox{SWA\textsuperscript{q} (shared-KV MQA\textsuperscript{r})} & Partial RoPE;\newline YaRN\textsuperscript{s} & \mbox{Clipped SwiGLU} & Sparse MoE & RMSNorm / pre-norm;\newline\mbox{Single-Pass mHC}\\
+    \addlinespace[6pt]
+    This paper & Decoder-only & MHA & RoPE & SwiGLU & Dense & RMSNorm / pre-norm\\
+    \bottomrule
+  \end{tabularx}
+  \par\smallskip
+  \footnotesize\raggedright
+  \noindent\begin{minipage}[t]{0.25\linewidth}
+    \abbreviationnote{a}{FFN}{feed-forward network}
+    \abbreviationnote{b}{MHA}{multi-head attention}
+    \abbreviationnote{c}{ReLU}{rectified linear unit}
+    \abbreviationnote{d}{GQA}{grouped-query attention}
+    \abbreviationnote{e}{RoPE}{rotary position embedding}
+    \abbreviationnote{f}{SwiGLU}{Swish gated linear unit}
+  \end{minipage}\hfill%
+  \begin{minipage}[t]{0.38\linewidth}
+    \abbreviationnote{g}{RMSNorm}{root mean square normalization}
+    \abbreviationnote{h}{KDA}{Kimi Delta Attention}
+    \abbreviationnote{i}{MLA}{multi-head latent attention}
+    \abbreviationnote{j}{DSA}{DeepSeek Sparse Attention}
+    \abbreviationnote{k}{NoPE}{no explicit positional encoding in the indicated attention path}
+    \abbreviationnote{l}{mHC}{manifold-constrained hyper-connections}
+  \end{minipage}\hfill%
+  \begin{minipage}[t]{0.315\linewidth}
+    \abbreviationnote{m}{MoE}{mixture of experts}
+    \abbreviationnote{n}{SiTU-GLU}{sigmoid tanh unit gated linear unit}
+    \abbreviationnote{o}{AttnRes}{Attention Residuals (block variant in Kimi K3)}
+    \abbreviationnote{p}{CSA2}{compressed sparse attention 2}
+    \abbreviationnote{q}{SWA}{sliding-window attention}
+    \abbreviationnote{r}{MQA}{multi-query attention}
+    \abbreviationnote{s}{YaRN}{a RoPE context-extension method}
+  \end{minipage}
+  \par\medskip
+  The FFN column lists the activation/gate.
+  FFN structure distinguishes dense layers from sparse expert routing:
+  GLM's first three FFNs and Kimi's first FFN are dense; later FFNs use MoE.
+  DeepSeek-V4.1-Flash uses MoE throughout its text backbone.
+  NoPE does not imply absence of all
+  order information: GLM's indexer uses pool-local positional biases, and KDA
+  carries sequence order. Unlike the 2017 encoder--decoder, both halves of
+  DeepSeek's causal encoder--decoder process one autoregressive stream.
+  Decoder global KV is derived from final encoder states and shared across
+  layers; local SWA state remains layer-specific. DeepSeek rotates only part
+  of each head, applies YaRN in CSA2 layers, and disables YaRN in pure SWA layers.
+  These frontier variants are named for comparison, not derived or implemented here.
+\end{table}
+\vspace*{\fill}
+\end{landscape}
+
+\Cref{tab:execution-scope} distinguishes what the supplied code implements
+and tests from conditional backends, explained extensions, and methods
+outside this paper's scope.
+
+\begin{table}[H]
+  \centering
+  \caption{Implementation scope for execution and scaling features.
+  ``Implemented'' features are exercised by the supplied code and tests;
+  ``explained'' features are discussed but not implemented. Features marked
+  ``out of scope'' are not developed in this paper.}
+  \label{tab:execution-scope}
+  \fontsize{10}{12}\selectfont
+  \begin{tabularx}{\linewidth}{@{}P{0.30\linewidth}P{0.27\linewidth}Y@{}}
+    \toprule
+    Feature & Implementation status & Role and scope\\
+    \midrule
+    Inspectable dense attention & Implemented and tested & Computes scores and the mask explicitly and can return attention weights\\
+    \addlinespace[3pt]
+    PyTorch SDPA\textsuperscript{a} dispatch & Implemented and tested & Invokes PyTorch's backend selection for causal attention\\
+    \addlinespace[3pt]
+    FlashAttention & Conditional backend & May be selected by PyTorch on compatible hardware\\
+    \addlinespace[3pt]
+    KV\textsuperscript{b} cache & Explained & Stores keys and values to avoid repeated prefix computation\\
+    \addlinespace[3pt]
+    GQA\textsuperscript{c} or MQA\textsuperscript{d} & Explained & Changes KV-head sharing and cache size\\
+    \addlinespace[3pt]
+    Sparse MoE\textsuperscript{e} FFN\textsuperscript{f} & Out of scope & Replaces the dense FFN with expert routing\\
+    \addlinespace[3pt]
+    Hybrid attention and \newline residual mixing & Out of scope & Named only in the architectural comparison\\
+    \addlinespace[3pt]
+    Long context and training scale & Out of scope & Beyond the miniature configuration\\
+    \bottomrule
+  \end{tabularx}
+  \par\smallskip
+  \footnotesize\raggedright
+  \noindent\begin{minipage}[t]{0.48\linewidth}
+    \abbreviationnote{a}{SDPA}{scaled dot-product attention}
+    \abbreviationnote{b}{KV}{key/value}
+    \abbreviationnote{c}{GQA}{grouped-query attention}
+  \end{minipage}\hfill%
+  \begin{minipage}[t]{0.48\linewidth}
+    \abbreviationnote{d}{MQA}{multi-query attention}
+    \abbreviationnote{e}{MoE}{mixture of experts}
+    \abbreviationnote{f}{FFN}{feed-forward network}
+  \end{minipage}
+\end{table}
+
+\FloatBarrier
+\subsection{Limitations}
+
+The exposition covers a dense decoder-only model; bidirectional encoders and
+encoder--decoder cross-attention are not derived. Its tokenizer and English
+micro-corpus prioritize traceability over representativeness. Tests check
+specified contracts on small cases, and the training demonstration checks
+fitting and generation; neither establishes general language ability or
+universal implementation correctness. No language benchmark, architectural
+ablation, safety evaluation, or reader study is reported. Recorded runtime
+is specific to one CPU environment, and optimized-kernel selection varies
+with device and PyTorch build. As summarized in \cref{tab:execution-scope},
+KV caching and GQA/MQA are explained extensions. Expert routing, hybrid
+attention, alternative residual aggregation, distributed training,
+quantization, long-context adaptation, and post-training remain outside the
+paper's scope.
+
+\subsection{A reconstruction checklist}
+
+\begin{enumerate}
+  \item Configure and fit (or load) a subword tokenizer; define
+        $\Nv,T_{\max},D,H,L$, and choose even $D_{\mathrm{H}}=D/H$ for RoPE.
+  \item Encode one prefix as $[T]$ IDs and look up
+        $X^{(0)}\in\R^{T\times D}$.
+  \item RMS-normalize with learned scale; apply learned Q/K/V projections.
+  \item Reshape to heads, rotate queries and keys with RoPE, scale scores,
+        apply the causal mask, softmax, and mix values.
+  \item Concatenate heads, apply learned $W_O$, and add the first residual.
+  \item RMS-normalize again; apply SwiGLU and add the second residual.
+  \item Repeat $L$ blocks; final-normalize and project to $[T,\Nv]$ logits.
+  \item Select and append one ID repeatedly; then detokenize.
+  \item For training, add batch dimension $B$, shift targets, compute
+        cross-entropy, backpropagate, and update learned parameters.
+  \item Verify shapes, causality, normalization, RoPE, gradients, overfitting,
+        generation, and tokenizer round trips before optimizing performance.
+\end{enumerate}
+
+After reconstruction, an extension should state both what changes and what
+must remain true. For a cache, compare every next-token logit with full-prefix
+inference, then measure memory and latency as the prefix grows. For GQA,
+report the KV-head count and the resulting parameter and cache sizes, retrain,
+and compare on the same held-out data. For a new corpus, split by document,
+fit the tokenizer on the training partition, and report cross-entropy on
+held-out documents. These experiments
+connect the equations and tests to future development without requiring a
+large model to begin investigating a well-defined question.
+
+The resulting model makes the opening message-to-reply process explicit:
+what each position represents, where it retrieves information, how it
+transforms features and scores continuations, and how training changes its
+parameters. These questions also guide the study of larger architectures.
+
+\section*{Code, data, and artifact availability}
+
+The PyTorch implementation, synthetic corpus, tests, and experiment records
+are available at \url{https://github.com/ometry/modern-decoder-only-transformers}.
+\Cref{sec:reproducibility} documents setup and reproduction. The implementation
+trains from random initialization on the dialogues in \path{Code/example.py}.
+
+\FloatBarrier
+\appendix
+\section{Implementation and reproducibility: setup and code excerpts}
+\label{sec:reproducibility}
+
+This appendix provides environment setup, code excerpts, implementation
+checks, and reproduction details for \path{Code/example.py}. The excerpts follow the main exposition.
+Standalone sessions include their imports and inputs; method-body excerpts
+specify the module and constructor state they require.
+
+\subsection{Set up the environment and locate the implementation}
+\label{app:environment}
+
+Python 3.12 is the reference runtime. From the project root, create an
+isolated environment and install the recorded versions:
+\begin{lstlisting}[language={}]
+python3 -m venv .venv
+.venv/bin/python -m pip install torch==2.13.0 tokenizers==0.23.1
+.venv/bin/python -m pip install numpy==2.5.2 matplotlib==3.11.1 pytest==8.4.2
+.venv/bin/python -m pytest Code/test_transformer.py -q
+.venv/bin/python Code/example.py --device cpu
+\end{lstlisting}
+On Windows, replace \path{.venv/bin/python} with
+\path{.venv\Scripts\python.exe}. The same pins are stored in
+\path{Code/requirements.txt}. After installation, the last two commands run
+the invariant tests and one end-to-end example. Repeating the recorded seeds
+is optional; \cref{app:reproduction} gives the separate command.
+
+\path{Code/example.py} is the canonical implementation. Its
+\texttt{DecoderConfig} defines widths, heads, layers, context length, and dropout.
+\texttt{RMSNorm}, \texttt{RotaryPositionEmbedding}, \texttt{CausalSelfAttention},
+\texttt{FeedForward}, and \texttt{DecoderBlock} implement the corresponding
+operations in the paper; \texttt{TransformerDecoder} combines them with token
+embeddings and the tied vocabulary head. The same file defines
+\texttt{train\_tokenizer}, the six-dialogue \texttt{CORPUS},
+\texttt{make\_batch}, and the training and generation entry points.
+
+\path{Code/test_transformer.py} checks the contracts detailed in \cref{app:invariants}.
+\path{Code/reproduce.py} optionally repeats the recorded seeds and exports metrics.
+\Cref{app:reproduction} documents the recorded fitting results.
+
+\subsection{Tokenize the message and look up embedding rows}
+\label{app:tokens}
+
+The complete tokenizer function below implements the policy in
+\cref{sec:tokens}. It delegates merge learning and encoding to Hugging Face
+Tokenizers.
+The byte alphabet and one special token set the minimum vocabulary size;
+the checks reject empty training text or a vocabulary below that minimum.
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}
+from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
+
+def train_tokenizer(text: str, vocab_size: int = 400) -> Tokenizer:
+    if not text:
+        raise ValueError("training text must not be empty")
+    alphabet = pre_tokenizers.ByteLevel.alphabet()
+    if vocab_size < len(alphabet) + 1:
+        raise ValueError("vocabulary must cover bytes plus <unk>")
+    tokenizer = Tokenizer(models.BPE(unk_token="<unk>"))
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tokenizer.decoder = decoders.ByteLevel()
+    trainer = trainers.BpeTrainer(
+        vocab_size=vocab_size, min_frequency=2, show_progress=False,
+        special_tokens=["<unk>"], initial_alphabet=alphabet,
+    )
+    tokenizer.train_from_iterator([text], trainer=trainer)
+    return tokenizer
+
+\end{lstlisting}
+\end{minipage}
+
+After setup, change to \path{Code/} and start an interactive session with
+\path{../.venv/bin/python} on macOS or Linux.
+It imports the canonical function and corpus from \path{example.py}.
+\texttt{CORPUS} contains the six dialogues repeated 64 times.
+The encode--decode assertion checks that the IDs recover the exact string
+in \cref{eq:token-ids}; \texttt{pieces} and \texttt{token\_ids} are the
+two aligned rows in \cref{fig:token-windows}.
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}
+from example import CORPUS, train_tokenizer
+
+tokenizer = train_tokenizer(CORPUS, vocab_size=400)
+text = "User: Hello, how are you?\nAssistant:"
+encoding = tokenizer.encode(text)
+pieces, token_ids = encoding.tokens, encoding.ids
+assert tokenizer.decode(token_ids) == text
+\end{lstlisting}
+\end{minipage}
+
+Continue that session with the row lookup in
+\cref{eq:lookup,eq:token-embed}. The numeric arguments are $\Nv=400$ and
+$D=96$, and \texttt{token\_ids} is the list just produced by the tokenizer.
+The resulting variable \texttt{x\_tok} represents $X^{(0)}$.
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}
+import torch
+from torch import nn
+
+token_ids_tensor = torch.tensor(token_ids, dtype=torch.long)  # [T]
+token_embedding = nn.Embedding(num_embeddings=400,
+                               embedding_dim=96)
+x_tok = token_embedding(token_ids_tensor)                     # [T,D]
+assert x_tok.shape == (len(token_ids), 96)
+\end{lstlisting}
+\end{minipage}
+This standalone lookup uses PyTorch's default random initialization, unlike
+the standard-deviation-0.02 initialization in the complete decoder.
+Neither initialization itself supplies linguistic knowledge.
+
+\par\noindent\begin{minipage}{\linewidth}
+To assemble the complete model, continue the same session with the canonical
+classes. The vocabulary size comes from the fitted tokenizer, not from a
+class default; all remaining dimensions match the miniature configuration
+used in the paper. This creates an untrained decoder. The training procedure
+in \cref{app:training} supplies its learned parameters.
+\begin{lstlisting}
+from example import DecoderConfig, TransformerDecoder
+
+config = DecoderConfig(
+    vocab_size=tokenizer.get_vocab_size(), context_length=64,
+    d_model=96, n_heads=4, n_layers=3, dropout=0.0,
+)
+model = TransformerDecoder(config)
+\end{lstlisting}
+\end{minipage}
+
+\subsection{Project queries, keys, and values, then compute attention}
+\label{app:attention}
+
+These excerpts are parts of \texttt{CausalSelfAttention.forward}, not
+standalone sessions. Its input \texttt{x} is the normalized residual tensor
+$[B,T,D]$ in \cref{eq:normalized-input}. The constructor creates bias-free
+\texttt{q\_proj}, \texttt{k\_proj}, and \texttt{v\_proj} linear layers,
+sets \texttt{self.n\_heads}$=H$ and
+\texttt{self.head\_dim}$=D_{\mathrm{H}}$, and creates
+\texttt{self.rope}, a \texttt{RotaryPositionEmbedding} module.
+Each projection produces width $D$ for all heads together; reshaping and
+transposition expose tensors of shape $[B,H,T,D_{\mathrm{H}}]$.
+PyTorch's \texttt{nn.Linear} stores weights as
+$[\text{output width},\text{input width}]$ and transposes them during the
+forward operation, whereas \cref{eq:qkv} writes right-multiplication by
+$[D,D_{\mathrm{H}}]$ per-head matrices.
+The projections, head-axis rearrangement, and rotation implement
+\cref{eq:qkv,eq:rope-rotation}:
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}
+batch_size, sequence_length, _ = x.shape
+q = self.q_proj(x).view(batch_size, sequence_length,
+                        self.n_heads, self.head_dim)
+k = self.k_proj(x).view(batch_size, sequence_length,
+                        self.n_heads, self.head_dim)
+v = self.v_proj(x).view(batch_size, sequence_length,
+                        self.n_heads, self.head_dim)
+q, k, v = (tensor.transpose(1, 2) for tensor in (q, k, v))
+q, k = self.rope(q, k)  # [B,H,T,head_dim]; v is unchanged
+\end{lstlisting}
+\end{minipage}
+
+Continue within the same method using the resulting \texttt{q},
+\texttt{k}, \texttt{v}, and \texttt{sequence\_length}.
+The constructor's \texttt{causal\_mask} is a Boolean lower-triangular
+buffer with shape $[1,1,T_{\max},T_{\max}]$, and
+\texttt{self.attention\_dropout} is \texttt{nn.Dropout(config.dropout)}.
+The following inspectable path implements
+\cref{eq:attention-scores,eq:causal-mask,eq:attention-weights,eq:attention}.
+Float32 softmax improves numerical stability; the result is cast back to
+the score dtype before multiplication by values.
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}
+from math import sqrt
+import torch
+import torch.nn.functional as F
+
+scores = q @ k.transpose(-2, -1) / sqrt(self.head_dim)
+allowed = self.causal_mask[:, :, :sequence_length, :sequence_length]
+scores = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min)
+weights = F.softmax(scores.float(), dim=-1).to(scores.dtype)
+attended = self.attention_dropout(weights) @ v
+# scores, weights: [B,H,T,T]; attended: [B,H,T,head_dim]
+\end{lstlisting}
+\end{minipage}
+The implementation additionally supports optional \emph{attention-weight
+dropout}, distinct from dropout on the projected update $U$ in
+\cref{eq:attention-residual}. When enabled during training, it acts on $A$
+before multiplication by $V$, giving $O=\operatorname{Dropout}(A)V$.
+It independently zeros entries and rescales retained entries by the inverse
+keep probability. The original softmax matrix $A$ still has rows summing to
+one; its dropped-out, rescaled copy need not. Attention-weight dropout is
+disabled during evaluation and has probability zero in our training
+demonstration, so both use $O=AV$ in \cref{eq:attention}.
+The canonical module uses this path when
+weights are requested; otherwise it delegates the same scaled, causal
+attention operation to PyTorch's optimized attention interface.
+
+\subsection{Transform features and assemble the decoder}
+\label{app:decoder}
+
+The first excerpt is the body of \texttt{FeedForward.forward}, implementing
+\cref{eq:ffn}. Its input \texttt{x} is the normalized residual
+$[B,T,D]$. The constructor creates bias-free \texttt{gate\_proj} and
+\texttt{up\_proj} maps from $D$ to $D_{\mathrm{FFN}}$,
+\texttt{down\_proj} from $D_{\mathrm{FFN}}$ to $D$, and
+\texttt{self.dropout} as \texttt{nn.Dropout(config.dropout)}.
+The product is elementwise; the output is added to the residual as in
+\cref{eq:ffn-residual}.
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}
+import torch.nn.functional as F
+
+gated = F.silu(self.gate_proj(x)) * self.up_proj(x)
+out = self.dropout(self.down_proj(gated))
+# gated: [B,T,D_FFN]; out: [B,T,D]
+\end{lstlisting}
+\end{minipage}
+
+The next excerpt is the central path in \texttt{TransformerDecoder.forward}.
+Its input \texttt{token\_ids} has shape $[B,T]$. The constructor creates
+\texttt{token\_embedding}, the \texttt{blocks} list,
+\texttt{final\_norm}, and \texttt{lm\_head}, tying the head's weight to
+the embedding table. It also creates \texttt{embedding\_dropout},
+an \texttt{nn.Dropout(config.dropout)} layer after lookup.
+Each block performs the attention and FFN residual updates; the final line
+implements \cref{eq:logits} for the batch.
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}
+x = self.embedding_dropout(self.token_embedding(token_ids))
+for block in self.blocks:
+    x = block(x)
+logits = self.lm_head(self.final_norm(x))  # [B,T,N_v]
+\end{lstlisting}
+\end{minipage}
+The complete method returns a pair: logits and an optional loss.
+Without targets the loss is \texttt{None}; with targets it computes
+\cref{eq:cross-entropy}. Generation below uses only the logits.
+
+\subsection{Generate by appending the highest-scoring ID}
+\label{app:generation}
+
+This complete function illustrates the greedy loop in \cref{sec:generation}.
+Run it from \path{Code/}; \texttt{model} is a trained
+\texttt{TransformerDecoder}, and \texttt{token\_ids} is a long-integer
+tensor of shape $[B,T]$ containing the encoded prompt.
+The decorator disables gradient recording; evaluation mode disables dropout.
+Each iteration crops to the model's context limit, selects one final-row ID,
+and appends it along the sequence axis.
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}
+import torch
+from torch import Tensor
+from example import TransformerDecoder
+
+@torch.no_grad()
+def generate_greedily(model: TransformerDecoder,
+                      token_ids: Tensor,
+                      max_new_tokens: int) -> Tensor:
+    model.eval()
+    for _ in range(max_new_tokens):
+        context = token_ids[:, -model.config.context_length:]
+        logits, _ = model(context)
+        next_id = logits[:, -1, :].argmax(dim=-1, keepdim=True)
+        token_ids = torch.cat((token_ids, next_id), dim=1)
+    return token_ids
+\end{lstlisting}
+\end{minipage}
+The function returns the prompt and appended IDs, not decoded text.
+For one conversation, decode its single output row with the fitted tokenizer.
+The repository's \texttt{TransformerDecoder.generate} additionally supports
+the temperature and candidate filtering defined in
+\cref{eq:sampling,eq:filtered-sampling}.
+
+\subsection{Align next-token targets and stack a batch}
+\label{app:windows}
+
+This standalone session makes the target shift and batch axis in
+\cref{sec:windows,tab:training-shapes} visible. Its integers are arbitrary
+token IDs. Taking starts zero and one gives $B=2$ sequences with $T=4$
+input positions each.
+The first two assertions check the slices; the last checks their common shape.
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}
+import torch
+
+data = torch.tensor([10, 11, 12, 13, 14, 15], dtype=torch.long)
+T, starts = 4, [0, 1]  # two sequences, so B = 2
+inputs = torch.stack([data[s:s + T] for s in starts])
+targets = torch.stack([data[s + 1:s + T + 1] for s in starts])
+assert inputs.tolist() == [[10, 11, 12, 13], [11, 12, 13, 14]]
+assert targets.tolist() == [[11, 12, 13, 14], [12, 13, 14, 15]]
+assert inputs.shape == targets.shape == (2, 4)
+\end{lstlisting}
+\end{minipage}
+The actual \texttt{make\_batch} function uses the same slicing and stacking
+operations, but randomly samples the $B$ start positions from the corpus.
+Each start must leave $T+1$ available IDs.
+
+\subsection{Differentiate the loss and update parameters}
+\label{app:training}
+
+The following functions implement one update from \cref{sec:loss}.
+Pass a decoder instance as \texttt{model} and the $[B,T]$ tensors in
+\cref{app:windows} as \texttt{inputs} and \texttt{targets}.
+The optimizer returned by \texttt{make\_optimizer} is the argument of
+\texttt{train\_step}.
+Supplying targets makes the decoder return the cross-entropy loss.
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}
+import torch
+
+def make_optimizer(model):
+    return torch.optim.AdamW(model.parameters(), lr=3e-3, weight_decay=0.01)
+
+def train_step(model, optimizer, inputs, targets):
+    model.train()
+    _, loss = model(inputs, targets)
+    assert loss is not None
+    optimizer.zero_grad(set_to_none=True)
+    loss.backward()
+    torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+    optimizer.step()
+    return loss.item()
+\end{lstlisting}
+\end{minipage}
+Clearing gradients prevents accumulation across updates. Backpropagation
+differentiates \cref{eq:cross-entropy}, clipping limits the global gradient
+norm to one, and the optimizer updates all learned parameters.
+These illustrative functions show one step; the canonical training entry
+point also draws batches, repeats steps, records losses, and generates a reply.
+
+\subsection{Check mathematical and data contracts}
+\label{app:invariants}
+
+The fourteen tests in \path{Code/test_transformer.py} support the verification
+in \cref{sec:invariants}. They connect the mathematical definitions and data
+interfaces to observable behavior. Run them with the command in
+\cref{app:environment} before interpreting a training result:
+\begin{enumerate}
+ \item \emph{Token and shape contracts.} Encoding and decoding recover the
+       training text, and learned pieces combine characters. The number of
+       heads must divide $D$. Generation appends the requested number of valid IDs.
+       These checks cover the interfaces in \cref{eq:token-ids,eq:qkv,eq:sampling}
+       before interpreting any linguistic output.
+ \item \emph{Rowwise normalization.} With $g=\boldsymbol{1}$ and small
+       $\varepsilon$, each normalized row has mean square approximately one.
+       A separate test sets a nonuniform $g$ and compares every row with
+       \cref{eq:rmsnorm}. This detects normalization over the wrong axis or
+       an incorrectly broadcast scale in \cref{eq:normalized-input}.
+ \item \emph{Position geometry.} Tests preserve query/key lengths under
+       \cref{eq:rope-rotation}, leave position zero unchanged, and rotate
+       later positions. A further test shifts both positions equally and
+       checks the shift invariance implied by \cref{eq:rope-relative}.
+       Together these check length preservation and relative-position
+       behavior; an error that preserves both invariants can still require
+       inspection of the rotation formula.
+ \item \emph{Attention probabilities and causality.} With dropout disabled,
+       for every head $h$, each row of $A^{(h)}$ sums to one and all entries above the diagonal
+       are zero, as required by \cref{eq:attention-weights,eq:causal-mask}. A separate
+       end-to-end test changes only future input IDs and checks that earlier
+       logits in \cref{eq:logits} are unchanged. This tests the whole decoder,
+       not just the local mask buffer.
+ \item \emph{Execution equivalence.} On identical inputs and weights, the
+       inspectable attention path and PyTorch SDPA agree within
+       $\mathrm{rtol}=10^{-5}$ and $\mathrm{atol}=10^{-6}$. This guards the
+       mathematical calculation in
+       \cref{eq:attention-scores,eq:attention-weights,eq:attention} while allowing ordinary
+       floating-point differences. It does not certify every device or dtype.
+ \item \emph{Supervision and learning.} On a synthetic increasing-ID stream,
+       stacked sequences retain the one-position target shift in
+       \cref{sec:windows}. Explicitly indexed log probabilities match the
+       flattened cross-entropy in \cref{eq:cross-entropy}. Another test checks
+       finite, nonzero gradients at $E$, and a tiny deterministic
+       task must reduce its loss below 0.1 and below one tenth of its initial
+       value. Together these detect misaligned labels, disconnected gradients,
+       and broken update paths.
+\end{enumerate}
+These tests check necessary contracts on small, controlled cases and help
+localize failures when a reader changes a component: a cache should preserve
+logits, a different head-sharing scheme should preserve shapes and causality,
+and a new training dataset should preserve target alignment.
+
+\subsection{Optional multi-seed reproduction check}
+\label{app:reproduction}
+
+The short demonstration in \cref{sec:training} can be repeated across random
+seeds as an additional implementation check. These repetitions probe whether
+the fitting result depends on one particular initialization and sequence of
+sampled training sequences; they are not a comparison of architectures or an
+evaluation of general language ability. From the environment in
+\cref{app:environment}, the optional command is:
+\begin{lstlisting}[language={}]
+.venv/bin/python Code/reproduce.py --output reproduced_metrics.csv
+\end{lstlisting}
+The script uses seeds 3, 7, 11, 19, and 23 on CPU. The command writes the
+per-seed losses, runtimes, and reply checks to a separate CSV for comparison
+with \path{Code/reproducibility_metrics.csv}. Use \texttt{--seeds} to select
+a different seed list.
+
+The tokenizer is fitted on the full synthetic corpus of six fixed dialogues
+repeated 64 times. The resulting 12,608 IDs are split into contiguous 90/10
+training and nominal validation partitions. Each recorded run trains for 300
+steps with vocabulary
+size $\Nv=400$, context length $T=64$, model width $D=96$, $H=4$ heads,
+$L=3$ blocks, batch size $B=16$, AdamW learning rate $3\times10^{-3}$,
+weight decay 0.01, and no dropout. Losses are evaluated at step zero and every
+25 steps, averaging ten sampled batches from each split. Separate seeded
+generators select training and evaluation sequences, so reporting does not
+perturb optimization.
+
+The runs used an arm64 CPU with Python 3.12.13, PyTorch 2.13.0, and Tokenizers
+0.23.1. At step 300, mean training and nominal validation cross-entropies were
+$0.0226\pm0.0008$ and $0.0233\pm0.0022$. Each $\pm$ value is the sample standard
+deviation across five seeds, not a confidence interval. A uniform predictor
+would have loss $\log 400\approx5.99$. All five runs used greedy decoding
+to append ten IDs to the formatted greeting and exactly reproduced the reply
+shown in the main text.
+
+These records document controlled fitting only. The corpus is synthetic and
+repetitive, sampled sequences overlap, and the nominal validation split contains
+the same six dialogue templates as training. No independent-document
+generalization, baseline, ablation, or downstream task is evaluated. The
+equation-linked tests in \cref{app:invariants}, rather than repeated fitting,
+check the stated software contracts. Runtime is specific to the recorded CPU
+environment and is not a performance benchmark.
+
+\bibliographystyle{tfs}
+\bibliography{../References/references}
+\end{document}

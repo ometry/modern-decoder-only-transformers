@@ -1,0 +1,7 @@
+# Tested runtime used by the decoder example, figure scripts, and tests.
+# Python: 3.12.13
+torch==2.13.0
+tokenizers==0.23.1
+numpy==2.5.2
+matplotlib==3.11.1
+pytest==8.4.2

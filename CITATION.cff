@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use this implementation, please cite the accompanying paper."
+title: "A Hands-On Introduction to Modern Decoder-Only Transformers"
+type: software
+repository-code: "https://github.com/ometry/modern-decoder-only-transformers"
+authors:
+  - family-names: He
+    given-names: Yang
+    affiliation: aiMorphe Labs
+keywords:
+  - decoder-only Transformer
+  - causal self-attention
+  - language modeling
+  - PyTorch
+  - reproducibility
+preferred-citation:
+  type: article
+  title: "A Hands-On Introduction to Modern Decoder-Only Transformers"
+  authors:
+    - family-names: He
+      given-names: Yang
+      affiliation: aiMorphe Labs
+  year: 2026
