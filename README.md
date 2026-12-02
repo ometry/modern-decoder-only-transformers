@@ -1,7 +1,8 @@
 # A Hands-On Introduction to Modern Decoder-Only Transformers
 
-This project accompanies Yang He's [manuscript](Manuscript/main.pdf). The paper
-follows one message from subword tokenization through embeddings, causal
+This repository accompanies Yang He's paper, available on
+[arXiv](https://arxiv.org/abs/2612.01682) and as a [PDF in this repository](Manuscript/main.pdf).
+The paper follows one message from subword tokenization through embeddings, causal
 self-attention, SwiGLU, and next-token generation. It then explains training,
 verification, and the memory and computation trade-offs of efficient decoding.
 
@@ -48,5 +49,7 @@ the recorded runs.
 
 ## Citation
 
-Cite Yang He, *A Hands-On Introduction to Modern Decoder-Only Transformers*
-(2026). Machine-readable citation metadata is in [CITATION.cff](CITATION.cff).
+Yang He (2026). *A Hands-On Introduction to Modern Decoder-Only Transformers*.
+[arXiv:2612.01682](https://arxiv.org/abs/2612.01682).
+
+Machine-readable citation metadata is in [CITATION.cff](CITATION.cff).

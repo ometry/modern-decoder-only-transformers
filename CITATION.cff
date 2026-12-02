@@ -21,3 +21,7 @@ preferred-citation:
       given-names: Yang
       affiliation: iMorphe Labs
   year: 2026
+  url: "https://arxiv.org/abs/2612.01682"
+  identifiers:
+    - type: other
+      value: "arXiv:2612.01682"
